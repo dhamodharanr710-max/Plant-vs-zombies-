@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Plants vs Zombies 3D</title>
+<style>
+  html,body{margin:0;padding:0;overflow:hidden;background:#111;font-family:'Trebuchet MS', Arial, sans-serif;}
+  canvas{display:block;}
+  #ui{position:fixed;top:0;left:0;width:100%;pointer-events:none;z-index:10;}
+  #topbar{
+    display:flex;align-items:center;gap:14px;
+    background:linear-gradient(#5b3a1e,#7a4e26);
+    padding:8px 16px;border-bottom:4px solid #3e2711;
+    pointer-events:auto;
+  }
+  #sunCount{
+    background:#ffd93d;color:#5b3a1e;font-weight:bold;font-size:20px;
+    padding:6px 14px;border-radius:10px;border:3px solid #b8860b;
+    min-width:60px;text-align:center;
+  }
+  .card{
+    width:64px;height:78px;background:#c9a066;border:3px solid #6b4a26;
+    border-radius:8px;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;cursor:pointer;color:#3e2711;font-size:11px;font-weight:bold;
+    user-select:none;position:relative;transition:transform .1s;
+  }
+  .card:hover{transform:scale(1.06);}
+  .card.selected{outline:3px solid #fff;box-shadow:0 0 12px #fff;}
+  .card.disabled{opacity:0.4;cursor:not-allowed;}
+  .card .icon{font-size:26px;}
+  .card .cost{position:absolute;bottom:2px;font-size:11px;background:#ffd93d;padding:0 4px;border-radius:4px;}
+  #wave{
+    margin-left:auto;color:#fff;font-size:16px;font-weight:bold;
+    text-shadow:2px 2px 2px #000;padding-right:10px;
+  }
+  #message{
+    position:fixed;top:45%;left:50%;transform:translate(-50%,-50%);
+    background:rgba(0,0,0,0.85);color:#fff;padding:30px 50px;border-radius:14px;
+    text-align:center;font-size:26px;display:none;z-index:20;pointer-events:auto;
+  }
+  #message button{
+    margin-top:16px;padding:10px 22px;font-size:16px;border-radius:8px;border:none;
+    background:#ffd93d;color:#3e2711;font-weight:bold;cursor:pointer;
+  }
+  #hint{
+    position:fixed;bottom:8px;left:50%;transform:translateX(-50%);
+    color:#eee;font-size:13px;background:rgba(0,0,0,0.4);padding:4px 12px;border-radius:8px;
+    pointer-events:none;
+  }
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="topbar">
+    <div id="sunCount">150</div>
+    <div class="card" id="card-sunflower" data-cost="50" data-type="sunflower">
+      <div class="icon">🌻</div><div>Sunflower</div><div class="cost">50</div>
+    </div>
+    <div class="card" id="card-peashooter" data-cost="100" data-type="peashooter">
+      <div class="icon">🌱</div><div>Peashooter</div><div class="cost">100</div>
+    </div>
+    <div class="card" id="card-wallnut" data-cost="50" data-type="wallnut">
+      <div class="icon">🥔</div><div>Wall-nut</div><div class="cost">50</div>
+    </div>
+    <div id="wave">Wave 1</div>
+  </div>
+</div>
+<div id="hint">Click a plant card, then click a lawn tile to plant. Click falling suns to collect them.</div>
+<div id="message">
+  <div id="msgText"></div>
+  <button onclick="location.reload()">Restart</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ---------------- CONFIG ----------------
+const COLS = 9, ROWS = 5, CELL = 2;
+const GRID_W = COLS*CELL, GRID_D = ROWS*CELL;
+let sun = 150;
+let selectedType = null;
+let gameOver = false;
+let waveNum = 1;
+let zombiesToSpawnThisWave = 4;
+let zombiesSpawnedThisWave = 0;
+let zombiesKilledThisWave = 0;
+const MAX_WAVES = 5;
+
+// ---------------- SCENE ----------------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 30, 70);
+
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth/window.innerHeight, 0.1, 200);
+camera.position.set(GRID_W/2, 17, GRID_D+16);
+camera.lookAt(GRID_W/2, 0, GRID_D/2);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+window.addEventListener('resize', ()=>{
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const ambient = new THREE.AmbientLight(0xffffff, 0.7);
+scene.add(ambient);
+const sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
+sunLight.position.set(10, 25, 10);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(1024,1024);
+sunLight.shadow.camera.left = -20; sunLight.shadow.camera.right = 20;
+sunLight.shadow.camera.top = 20; sunLight.shadow.camera.bottom = -20;
+scene.add(sunLight);
+
+// ---------------- LAWN ----------------
+const cellMeshes = [];
+for(let r=0;r<ROWS;r++){
+  cellMeshes[r]=[];
+  for(let c=0;c<COLS;c++){
+    const color = (r%2===0) ? 0x5fa832 : 0x4f9028;
+    const geo = new THREE.PlaneGeometry(CELL*0.96, CELL*0.96);
+    const mat = new THREE.MeshLambertMaterial({color});
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.rotation.x = -Math.PI/2;
+    mesh.position.set(c*CELL+CELL/2, 0, r*CELL+CELL/2);
+    mesh.receiveShadow = true;
+    mesh.userData = {row:r, col:c, isCell:true};
+    scene.add(mesh);
+    cellMeshes[r][c] = {mesh, plant:null};
+  }
+}
+// house block on the left
+const house = new THREE.Mesh(
+  new THREE.BoxGeometry(1.6, 3, GRID_D),
+  new THREE.MeshLambertMaterial({color:0x8b5a2b})
+);
+house.position.set(-1.2, 1.5, GRID_D/2);
+house.castShadow = true;
+scene.add(house);
+
+// ---------------- HELPERS ----------------
+function cellCenter(row,col){
+  return new THREE.Vector3(col*CELL+CELL/2, 0, row*CELL+CELL/2);
+}
+
+// ---------------- PLANTS ----------------
+const plants = []; // {type,row,col,mesh,health,maxHealth,cooldown,fireCooldown}
+
+function makeSunflowerMesh(){
+  const g = new THREE.Group();
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.08,0.1,0.6,8), new THREE.MeshLambertMaterial({color:0x2e7d32}));
+  stem.position.y=0.3; g.add(stem);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.35,12,12), new THREE.MeshLambertMaterial({color:0x6b4a1a}));
+  head.position.y=0.75; g.add(head);
+  for(let i=0;i<8;i++){
+    const petal = new THREE.Mesh(new THREE.SphereGeometry(0.16,8,8), new THREE.MeshLambertMaterial({color:0xffd93d}));
+    const ang = (i/8)*Math.PI*2;
+    petal.position.set(Math.cos(ang)*0.4, 0.75, Math.sin(ang)*0.4);
+    g.add(petal);
+  }
+  g.traverse(o=>o.castShadow=true);
+  return g;
+}
+function makePeashooterMesh(){
+  const g = new THREE.Group();
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.1,0.12,0.5,8), new THREE.MeshLambertMaterial({color:0x1b5e20}));
+  stem.position.y=0.25; g.add(stem);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.3,12,12), new THREE.MeshLambertMaterial({color:0x3ba63c}));
+  head.position.y=0.65; g.add(head);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.1,0.1,0.6,8), new THREE.MeshLambertMaterial({color:0x2e8b2e}));
+  barrel.rotation.z = Math.PI/2;
+  barrel.position.set(0.55,0.65,0);
+  g.add(barrel);
+  g.traverse(o=>o.castShadow=true);
+  return g;
+}
+function makeWallnutMesh(){
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.45,14,14), new THREE.MeshLambertMaterial({color:0xb5824a}));
+  body.position.y=0.45; g.add(body);
+  g.traverse(o=>o.castShadow=true);
+  return g;
+}
+
+const PLANT_DEFS = {
+  sunflower:{cost:50, health:100, mesh:makeSunflowerMesh, produces:true},
+  peashooter:{cost:100, health:100, mesh:makePeashooterMesh, shoots:true},
+  wallnut:{cost:50, health:300, mesh:makeWallnutMesh}
+};
+
+function placePlant(row,col,type){
+  const cell = cellMeshes[row][col];
+  if(cell.plant) return false;
+  const def = PLANT_DEFS[type];
+  if(sun < def.cost) return false;
+  sun -= def.cost;
+  updateSunUI();
+  const mesh = def.mesh();
+  const pos = cellCenter(row,col);
+  mesh.position.set(pos.x, 0, pos.z);
+  scene.add(mesh);
+  const plant = {type, row, col, mesh, health:def.health, maxHealth:def.health, fireCooldown:0, sunCooldown: 3+Math.random()*2};
+  cell.plant = plant;
+  plants.push(plant);
+  return true;
+}
+
+function removePlant(plant){
+  scene.remove(plant.mesh);
+  cellMeshes[plant.row][plant.col].plant = null;
+  const idx = plants.indexOf(plant);
+  if(idx>=0) plants.splice(idx,1);
+}
+
+// ---------------- PEAS ----------------
+const peas = []; // {mesh,row,x,speed}
+const peaGeo = new THREE.SphereGeometry(0.15,8,8);
+const peaMat = new THREE.MeshLambertMaterial({color:0x2e8b2e});
+function firePea(row, x){
+  const mesh = new THREE.Mesh(peaGeo, peaMat);
+  mesh.position.set(x, 0.65, row*CELL+CELL/2);
+  mesh.castShadow = true;
+  scene.add(mesh);
+  peas.push({mesh, row, x, speed:9});
+}
+
+// ---------------- ZOMBIES ----------------
+const zombies = []; // {row,x,mesh,health,maxHealth,speed,state,targetPlant,biteCooldown}
+function makeZombieMesh(){
+  const g = new THREE.Group();
+  const legMat = new THREE.MeshLambertMaterial({color:0x555555});
+  const bodyMat = new THREE.MeshLambertMaterial({color:0x6b7d5a});
+  const skinMat = new THREE.MeshLambertMaterial({color:0x8a9a6a});
+  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.25,0.7,0.25), legMat);
+  legL.position.set(-0.18,0.35,0); g.add(legL);
+  const legR = legL.clone(); legR.position.x=0.18; g.add(legR);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.6,0.8,0.35), bodyMat);
+  body.position.y=1.1; g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.28,12,12), skinMat);
+  head.position.y=1.65; g.add(head);
+  const armL = new THREE.Mesh(new THREE.BoxGeometry(0.2,0.6,0.2), skinMat);
+  armL.position.set(-0.45,1.15,0); armL.rotation.z=0.3; g.add(armL);
+  const armR = armL.clone(); armR.position.x=0.45; armR.rotation.z=-0.3; g.add(armR);
+  g.traverse(o=>o.castShadow=true);
+  g.userData.legL=legL; g.userData.legR=legR;
+  return g;
+}
+
+function spawnZombie(){
+  const row = Math.floor(Math.random()*ROWS);
+  const mesh = makeZombieMesh();
+  const x = GRID_W + 1.5;
+  mesh.position.set(x, 0, row*CELL+CELL/2);
+  scene.add(mesh);
+  const speedBase = 0.5 + Math.min(waveNum*0.05, 0.6);
+  zombies.push({row, x, mesh, health:100+waveNum*15, maxHealth:100+waveNum*15, speed:speedBase+Math.random()*0.15, state:'walking', targetPlant:null, biteCooldown:0});
+  zombiesSpawnedThisWave++;
+}
+
+function removeZombie(z){
+  scene.remove(z.mesh);
+  const idx = zombies.indexOf(z);
+  if(idx>=0) zombies.splice(idx,1);
+}
+
+// ---------------- SUN PICKUPS ----------------
+const sunPickups = []; // {mesh,vy,landed,life}
+const sunGeo = new THREE.SphereGeometry(0.3,10,10);
+const sunMat = new THREE.MeshBasicMaterial({color:0xffe066});
+function spawnFallingSun(){
+  const col = Math.floor(Math.random()*COLS);
+  const row = Math.floor(Math.random()*ROWS);
+  const pos = cellCenter(row,col);
+  const mesh = new THREE.Mesh(sunGeo, sunMat);
+  mesh.position.set(pos.x, 10, pos.z);
+  mesh.userData.isSun = true;
+  scene.add(mesh);
+  sunPickups.push({mesh, targetY:0.4, landed:false, life:8});
+}
+function collectSun(pickup){
+  sun += 25;
+  updateSunUI();
+  scene.remove(pickup.mesh);
+  const idx = sunPickups.indexOf(pickup);
+  if(idx>=0) sunPickups.splice(idx,1);
+}
+
+// ---------------- UI ----------------
+function updateSunUI(){
+  document.getElementById('sunCount').textContent = sun;
+  document.querySelectorAll('.card').forEach(c=>{
+    const cost = parseInt(c.dataset.cost);
+    c.classList.toggle('disabled', sun < cost);
+  });
+}
+document.querySelectorAll('.card').forEach(card=>{
+  card.addEventListener('click', ()=>{
+    if(card.classList.contains('disabled')) return;
+    document.querySelectorAll('.card').forEach(c=>c.classList.remove('selected'));
+    if(selectedType === card.dataset.type){
+      selectedType = null;
+    } else {
+      selectedType = card.dataset.type;
+      card.classList.add('selected');
+    }
+  });
+});
+
+function showMessage(text){
+  document.getElementById('msgText').textContent = text;
+  document.getElementById('message').style.display = 'block';
+}
+
+// ---------------- INPUT ----------------
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+renderer.domElement.addEventListener('pointerdown', (e)=>{
+  if(gameOver) return;
+  mouse.x = (e.clientX/window.innerWidth)*2-1;
+  mouse.y = -(e.clientY/window.innerHeight)*2+1;
+  raycaster.setFromCamera(mouse, camera);
+
+  // check sun pickups first
+  const sunMeshes = sunPickups.map(s=>s.mesh);
+  const sunHits = raycaster.intersectObjects(sunMeshes);
+  if(sunHits.length>0){
+    const hitMesh = sunHits[0].object;
+    const pickup = sunPickups.find(s=>s.mesh===hitMesh);
+    if(pickup) collectSun(pickup);
+    return;
+  }
+
+  if(!selectedType) return;
+  const cellHits = raycaster.intersectObjects(cellMeshes.flat().map(c=>c.mesh));
+  if(cellHits.length>0){
+    const ud = cellHits[0].object.userData;
+    const placed = placePlant(ud.row, ud.col, selectedType);
+    if(placed){
+      selectedType = null;
+      document.querySelectorAll('.card').forEach(c=>c.classList.remove('selected'));
+    }
+  }
+});
+
+// ---------------- GAME LOOP ----------------
+let lastTime = performance.now();
+let sunSpawnTimer = 3;
+let zombieSpawnTimer = 4;
+
+function update(dt){
+  if(gameOver) return;
+
+  // plants
+  for(const p of plants.slice()){
+    if(PLANT_DEFS[p.type].produces){
+      p.sunCooldown -= dt;
+      if(p.sunCooldown <= 0){
+        p.sunCooldown = 8 + Math.random()*3;
+        sun += 25;
+        updateSunUI();
+        // little floating visual pulse
+        p.mesh.scale.set(1.15,1.15,1.15);
+        setTimeout(()=>{ if(p.mesh) p.mesh.scale.set(1,1,1); }, 200);
+      }
+    }
+    if(PLANT_DEFS[p.type].shoots){
+      p.fireCooldown -= dt;
+      const targetExists = zombies.some(z=>z.row===p.row && z.x > p.mesh.position.x);
+      if(targetExists && p.fireCooldown<=0){
+        p.fireCooldown = 1.4;
+        firePea(p.row, p.mesh.position.x+0.6);
+      }
+    }
+  }
+
+  // peas
+  for(const pea of peas.slice()){
+    pea.x += pea.speed*dt;
+    pea.mesh.position.x = pea.x;
+    let hit = false;
+    for(const z of zombies){
+      if(z.row===pea.row && Math.abs(z.x-pea.x) < 0.5){
+        z.health -= 20;
+        hit = true;
+        break;
+      }
+    }
+    if(hit || pea.x > GRID_W+3){
+      scene.remove(pea.mesh);
+      const idx = peas.indexOf(pea);
+      if(idx>=0) peas.splice(idx,1);
+    }
+  }
+
+  // zombies
+  for(const z of zombies.slice()){
+    if(z.health<=0){
+      removeZombie(z);
+      zombiesKilledThisWave++;
+      continue;
+    }
+    if(z.state==='walking'){
+      // check for plant collision in this row
+      let blocked = null;
+      for(const p of plants){
+        if(p.row===z.row && Math.abs(p.mesh.position.x - z.x) < 0.9){
+          blocked = p; break;
+        }
+      }
+      if(blocked){
+        z.state='eating';
+        z.targetPlant = blocked;
+      } else {
+        z.x -= z.speed*dt;
+        z.mesh.position.x = z.x;
+        // walking anim
+        const t = performance.now()*0.005;
+        z.mesh.userData.legL.rotation.x = Math.sin(t)*0.5;
+        z.mesh.userData.legR.rotation.x = -Math.sin(t)*0.5;
+        if(z.x < -2.5){
+          gameOver = true;
+          showMessage('The zombies ate your brains!\\nGame Over');
+        }
+      }
+    } else if(z.state==='eating'){
+      const p = z.targetPlant;
+      if(!p || !plants.includes(p)){
+        z.state='walking';
+        continue;
+      }
+      z.biteCooldown -= dt;
+      if(z.biteCooldown<=0){
+        z.biteCooldown = 0.6;
+        p.health -= 20;
+        if(p.health<=0){
+          removePlant(p);
+          z.state='walking';
+        }
+      }
+    }
+  }
+
+  // falling suns
+  for(const s of sunPickups.slice()){
+    if(!s.landed){
+      s.mesh.position.y -= 4*dt;
+      if(s.mesh.position.y <= s.targetY){
+        s.mesh.position.y = s.targetY;
+        s.landed = true;
+      }
+    } else {
+      s.life -= dt;
+      if(s.life<=0){
+        scene.remove(s.mesh);
+        const idx = sunPickups.indexOf(s);
+        if(idx>=0) sunPickups.splice(idx,1);
+      }
+    }
+  }
+  sunSpawnTimer -= dt;
+  if(sunSpawnTimer<=0){
+    sunSpawnTimer = 6+Math.random()*4;
+    spawnFallingSun();
+  }
+
+  // zombie spawning / waves
+  if(zombiesSpawnedThisWave < zombiesToSpawnThisWave){
+    zombieSpawnTimer -= dt;
+    if(zombieSpawnTimer<=0){
+      zombieSpawnTimer = Math.max(1.5, 4 - waveNum*0.2);
+      spawnZombie();
+    }
+  } else if(zombies.length===0){
+    // wave cleared
+    if(waveNum >= MAX_WAVES){
+      gameOver = true;
+      showMessage('You survived all waves!\\nYou Win!');
+    } else {
+      waveNum++;
+      zombiesToSpawnThisWave += 3;
+      zombiesSpawnedThisWave = 0;
+      document.getElementById('wave').textContent = 'Wave '+waveNum;
+    }
+  }
+}
+
+function animate(){
+  requestAnimationFrame(animate);
+  const now = performance.now();
+  const dt = Math.min((now-lastTime)/1000, 0.05);
+  lastTime = now;
+  update(dt);
+  renderer.render(scene, camera);
+}
+updateSunUI();
+animate();
+</script>
+</body>
+</html>
